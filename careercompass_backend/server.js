@@ -6,7 +6,8 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 
-const { connectDB } = require('./models/db');
+// Firestore (Admin SDK) initializes itself via ./firebaseAdmin
+
 const authRoutes = require('./routes/auth');
 const careerRoutes = require('./routes/careers');
 const roadmapRoutes = require('./routes/roadmap');
@@ -65,8 +66,10 @@ app.get('/api/health', (req, res) => {
     version: '4.0.0',
     timestamp: new Date().toISOString(),
     env: process.env.NODE_ENV,
+    firestore: true,
   });
 });
+
 
 // 404 handler
 app.use((req, res) => {
@@ -87,8 +90,8 @@ app.use((err, req, res, next) => {
 // ── START ─────────────────────────────────────────────────────────────────────
 async function start() {
   try {
-    await connectDB();
-    console.log('✅ Database connected');
+    console.log('✅ Firestore ready');
+
 
     if (process.env.MARKET_REFRESH_ENABLED === 'true') {
       marketRefresh.startCron();

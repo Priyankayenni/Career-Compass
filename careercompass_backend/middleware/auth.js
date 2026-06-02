@@ -1,7 +1,8 @@
 // ── middleware/auth.js — JWT authentication ───────────────────────────────────
-const jwt = require('jsonwebtoken');
-const { query } = require('../models/db');
+const { admin } = require('../firebaseAdmin');
+const { usersDoc } = require('../models/firestore');
 
+// Verifies Firebase ID token and loads user profile from Firestore
 async function requireAuth(req, res, next) {
   try {
     const header = req.headers.authorization;
@@ -9,29 +10,23 @@ async function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'Authentication required' });
     }
 
-    const token = header.slice(7);
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const idToken = header.slice(7);
+    const decoded = await admin.auth().verifyIdToken(idToken);
 
-    // Verify user still exists and is active
-    const result = await query(
-      'SELECT id, name, email, education_level, branch_id, is_active FROM users WHERE id = $1',
-      [decoded.userId]
-    );
+    const snap = await usersDoc(decoded.uid).get();
+    if (!snap.exists) {
+      return res.status(401).json({ error: 'User not found' });
+    }
 
-    if (!result.rows.length || !result.rows[0].is_active) {
+    const user = { id: snap.id, ...snap.data() };
+    if (user.is_active === false) {
       return res.status(401).json({ error: 'User not found or deactivated' });
     }
 
-    req.user = result.rows[0];
+    req.user = user;
     next();
   } catch (err) {
-    if (err.name === 'TokenExpiredError') {
-      return res.status(401).json({ error: 'Token expired — please log in again' });
-    }
-    if (err.name === 'JsonWebTokenError') {
-      return res.status(401).json({ error: 'Invalid token' });
-    }
-    next(err);
+    return res.status(401).json({ error: 'Invalid or expired token' });
   }
 }
 
@@ -40,20 +35,22 @@ async function optionalAuth(req, res, next) {
   try {
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) return next();
-    const token = header.slice(7);
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const result = await query('SELECT id, name, email FROM users WHERE id = $1', [decoded.userId]);
-    if (result.rows.length) req.user = result.rows[0];
+
+    const idToken = header.slice(7);
+    const decoded = await admin.auth().verifyIdToken(idToken);
+
+    const snap = await usersDoc(decoded.uid).get();
+    if (snap.exists) req.user = { id: snap.id, ...snap.data() };
   } catch (_) {
-    // Silently ignore — optional auth
+    // Silently ignore
   }
   next();
 }
 
-function signToken(userId) {
-  return jwt.sign({ userId }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '7d',
-  });
+// Kept for backward compatibility: no longer used with Firebase ID tokens
+function signToken() {
+  throw new Error('signToken() is no longer supported. Use Firebase ID tokens instead.');
 }
 
 module.exports = { requireAuth, optionalAuth, signToken };
+

@@ -11,7 +11,7 @@ CareerCompass consists of two parts:
 | Component | Description | Deployment Target |
 |-----------|-------------|-------------------|
 | **Frontend** | Single HTML file (`careercompass_v4.html`) | Vercel (free) |
-| **Backend** | Node.js + Express API server | Railway (free tier available) |
+| **Backend** | Node.js + Express API server | Supabase |
 
 ```
 ┌─────────────────────────────┐         ┌─────────────────────────────┐

@@ -1,9 +1,15 @@
-# TODO
-- [ ] Diagnose Vercel CLI local deploy failure.
-  - [x] Identify and remove local Docker OTLP socket causing first EACCES error.
-  - [x] Re-run `vercel --prod --debug` to confirm error moved forward.
-  - [ ] Fix new EPERM error: Vercel CLI scanning restricted Windows INetCache directory.
-    - [ ] Run Vercel CLI as Administrator, then re-run deploy.
-    - [ ] If still failing, clear/rename INetCache\Low\Content.IE5 and retry.
-    - [ ] If needed, ensure CLI is executed from the correct frontend project directory (avoid scanning wider repo/home directories).
+# TODO — Supabase (Postgres) → Firebase (Firestore) migration
+
+- [ ] Implement Firestore data access layer (`models/firestore.js`)
+- [ ] Replace DB-based auth middleware with Firebase ID token verification (`middleware/auth.js`)
+- [ ] Rewrite routes to Firestore:
+  - [ ] `routes/auth.js`
+  - [ ] `routes/users.js`
+  - [ ] `routes/careers.js`
+  - [ ] `routes/roadmap.js`
+  - [ ] `routes/community.js`
+  - [ ] `routes/test.js`
+- [ ] Rewrite cron/service to write into Firestore (`services/marketRefresh.js`)
+- [ ] Update `server.js` to remove Postgres connection
+- [ ] Run smoke tests for the migrated endpoints
 
