@@ -1,7 +1,8 @@
-// ── middleware/auth.js — JWT authentication ───────────────────────────────────
-const jwt = require('jsonwebtoken');
-const { query } = require('../models/db');
+// ── middleware/auth.js — Firebase Auth token verification ─────────────────────
+const { auth, db } = require('../config/firebase');
 
+// Verifies the Firebase ID token sent by the client and attaches the resolved
+// user (uid + Firestore profile fields) to req.user.
 async function requireAuth(req, res, next) {
   try {
     const header = req.headers.authorization;
@@ -10,50 +11,61 @@ async function requireAuth(req, res, next) {
     }
 
     const token = header.slice(7);
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
 
-    // Verify user still exists and is active
-    const result = await query(
-      'SELECT id, name, email, education_level, branch_id, is_active FROM users WHERE id = $1',
-      [decoded.userId]
-    );
+    let decoded;
+    try {
+      decoded = await auth.verifyIdToken(token);
+    } catch (err) {
+      if (err.code === 'auth/id-token-expired') {
+        return res.status(401).json({ error: 'Token expired — please log in again' });
+      }
+      return res.status(401).json({ error: 'Invalid token' });
+    }
 
-    if (!result.rows.length || !result.rows[0].is_active) {
+    const snap = await db.collection('users').doc(decoded.uid).get();
+    if (!snap.exists || snap.data().isActive === false) {
       return res.status(401).json({ error: 'User not found or deactivated' });
     }
 
-    req.user = result.rows[0];
+    const data = snap.data();
+    // Keep the shape the routes expect (id === uid).
+    req.user = {
+      id: decoded.uid,
+      uid: decoded.uid,
+      name: data.name,
+      email: data.email,
+      educationLevel: data.educationLevel,
+      branchId: data.branchId,
+      isActive: data.isActive,
+    };
     next();
   } catch (err) {
-    if (err.name === 'TokenExpiredError') {
-      return res.status(401).json({ error: 'Token expired — please log in again' });
-    }
-    if (err.name === 'JsonWebTokenError') {
-      return res.status(401).json({ error: 'Invalid token' });
-    }
     next(err);
   }
 }
 
-// Optional auth — attaches user if token present, but doesn't block
+// Optional auth — attaches user if a valid token is present, but never blocks.
 async function optionalAuth(req, res, next) {
   try {
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) return next();
+
     const token = header.slice(7);
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const result = await query('SELECT id, name, email FROM users WHERE id = $1', [decoded.userId]);
-    if (result.rows.length) req.user = result.rows[0];
+    const decoded = await auth.verifyIdToken(token);
+    const snap = await db.collection('users').doc(decoded.uid).get();
+    if (snap.exists && snap.data().isActive !== false) {
+      const data = snap.data();
+      req.user = {
+        id: decoded.uid,
+        uid: decoded.uid,
+        name: data.name,
+        email: data.email,
+      };
+    }
   } catch (_) {
-    // Silently ignore — optional auth
+    // Silently ignore — optional auth.
   }
   next();
 }
 
-function signToken(userId) {
-  return jwt.sign({ userId }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '7d',
-  });
-}
-
-module.exports = { requireAuth, optionalAuth, signToken };
+module.exports = { requireAuth, optionalAuth };

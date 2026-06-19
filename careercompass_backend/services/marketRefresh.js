@@ -2,15 +2,25 @@
 // Runs every Sunday 2AM IST — updates careers AND internships automatically
 const cron = require('node-cron');
 const Anthropic = require('@anthropic-ai/sdk');
-const { query } = require('../models/db');
+const { db, FieldValue } = require('../config/firebase');
+const { slugify } = require('../utils/slugify');
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
+// Deterministic IDs make every insert idempotent — re-running the refresh never
+// creates duplicates, so no existence check is needed before .set().
+const careerId = (branch, name) => `${branch}_${slugify(name)}`;
+const internshipId = (company, role) => `${slugify(company)}_${slugify(role)}`;
+
 async function runRefresh() {
-  const logResult = await query(
-    `INSERT INTO market_refresh_log (status) VALUES ('running') RETURNING id`, []
-  );
-  const logId = logResult.rows[0].id;
+  const logRef = await db.collection('marketRefreshLog').add({
+    status: 'running',
+    startedAt: FieldValue.serverTimestamp(),
+    completedAt: null,
+    careersUpdated: 0,
+    newRolesAdded: 0,
+    claudeTokensUsed: 0,
+  });
   let careersUpdated = 0, newRolesAdded = 0, newInternshipsAdded = 0, expiredInternships = 0, tokensUsed = 0;
 
   try {
@@ -20,35 +30,61 @@ async function runRefresh() {
     const branches = ['cse', 'ece', 'mech', 'civil', 'eee', 'ca', 'bipc'];
     for (const branch of branches) {
       console.log(`[MarketRefresh] Careers: ${branch}`);
-      const existing = await query('SELECT id, name, demand FROM careers WHERE branch = $1 AND is_active = true', [branch]);
-      const existingNames = existing.rows.map(r => r.name);
+      const existingSnap = await db.collection('careers')
+        .where('branch', '==', branch)
+        .where('isActive', '==', true)
+        .get();
+      const existingByName = new Map();
+      existingSnap.docs.forEach(d => existingByName.set(d.data().name, { id: d.id, ...d.data() }));
+      const existingNames = [...existingByName.keys()];
+
       const result = await refreshBranch(branch, existingNames);
       tokensUsed += result.tokensUsed;
 
       for (const update of result.updates) {
-        const career = existing.rows.find(r => r.name === update.name);
+        const career = existingByName.get(update.name);
         if (career && career.demand !== update.demand) {
-          await query(
-            `UPDATE careers SET demand=$1, demand_score=$2, is_trending=$3, is_emerging=$4, last_market_update=NOW() WHERE id=$5`,
-            [update.demand, update.demandScore, update.isTrending||false, update.isEmerging||false, career.id]
-          );
+          await db.collection('careers').doc(career.id).update({
+            demand: update.demand,
+            demandScore: update.demandScore,
+            isTrending: update.isTrending || false,
+            isEmerging: update.isEmerging || false,
+            lastMarketUpdate: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
           careersUpdated++;
         }
       }
 
       for (const newRole of result.newRoles) {
         try {
-          await query(
-            `INSERT INTO careers (branch,category,icon,name,entry_role,salary_display,salary_min,salary_max,demand,demand_score,required_skills,projects_needed,project_ideas,companies_ts,companies_top,growth_path,is_trending,is_emerging,last_market_update)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW()) ON CONFLICT DO NOTHING`,
-            [branch, newRole.category, newRole.icon||'⚡', newRole.name, newRole.entry_role,
-             newRole.salary_display, newRole.salary_min||3, newRole.salary_max||20,
-             newRole.demand||'medium', newRole.demand_score||5,
-             JSON.stringify(newRole.required_skills||[]), newRole.projects_needed||2,
-             JSON.stringify(newRole.project_ideas||[]), JSON.stringify(newRole.companies_ts||[]),
-             JSON.stringify(newRole.companies_top||[]), newRole.growth_path||'',
-             newRole.is_trending||false, newRole.is_emerging||false]
-          );
+          const id = careerId(branch, newRole.name);
+          // merge:false → idempotent insert keyed on the deterministic ID.
+          await db.collection('careers').doc(id).set({
+            branch,
+            category: newRole.category,
+            icon: newRole.icon || '⚡',
+            name: newRole.name,
+            entryRole: newRole.entry_role,
+            salaryDisplay: newRole.salary_display,
+            salaryMin: newRole.salary_min || 3,
+            salaryMax: newRole.salary_max || 20,
+            demand: newRole.demand || 'medium',
+            demandScore: newRole.demand_score || 5,
+            requiredSkills: newRole.required_skills || [],
+            projectsNeeded: newRole.projects_needed || 2,
+            projectIdeas: newRole.project_ideas || [],
+            companiesTs: newRole.companies_ts || [],
+            companiesTop: newRole.companies_top || [],
+            growthPath: newRole.growth_path || '',
+            isTrending: newRole.is_trending || false,
+            isEmerging: newRole.is_emerging || false,
+            isActive: true,
+            aiSummary: null,
+            lastMarketUpdate: FieldValue.serverTimestamp(),
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: false });
           newRolesAdded++;
         } catch (e) {
           console.error(`[MarketRefresh] Role insert failed: ${newRole.name}`, e.message);
@@ -75,32 +111,39 @@ async function runRefresh() {
 
     for (const { stream, label } of streams) {
       console.log(`[MarketRefresh] Internships: ${stream}`);
-      const existing = await query(
-        `SELECT company, role FROM internships WHERE is_active=true AND branches @> $1::jsonb`,
-        [JSON.stringify([stream])]
-      );
-      const existingKeys = new Set(existing.rows.map(r => `${r.company}||${r.role}`));
+      const existingSnap = await db.collection('internships')
+        .where('isActive', '==', true)
+        .where('branches', 'array-contains', stream)
+        .get();
+      const existingIds = new Set(existingSnap.docs.map(d => d.id));
       const result = await refreshInternships(stream, label);
       tokensUsed += result.tokensUsed;
 
       for (const intern of result.newInternships) {
-        const key = `${intern.company}||${intern.role}`;
-        if (existingKeys.has(key)) continue;
+        const id = internshipId(intern.company, intern.role);
+        const isNew = !existingIds.has(id);
         try {
-          await query(
-            `INSERT INTO internships (emoji,company,role,duration,stipend,deadline,streams,branches,min_year,skills,apply_url,is_verified,is_paid_to_apply,is_active)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,false,false,true) ON CONFLICT DO NOTHING`,
-            [intern.emoji||'🏢', intern.company, intern.role,
-             intern.duration||'2–3 months', intern.stipend||'Varies',
-             intern.deadline||'Rolling',
-             JSON.stringify(intern.streams||[stream]),
-             JSON.stringify(intern.branches||[stream]),
-             intern.min_year||2,
-             JSON.stringify(intern.skills||[]),
-             intern.apply_url||null]
-          );
-          newInternshipsAdded++;
-          console.log(`[MarketRefresh] + Internship: ${intern.company} — ${intern.role}`);
+          await db.collection('internships').doc(id).set({
+            emoji: intern.emoji || '🏢',
+            company: intern.company,
+            role: intern.role,
+            duration: intern.duration || '2–3 months',
+            stipend: intern.stipend || 'Varies',
+            deadline: intern.deadline || 'Rolling',
+            streams: intern.streams || [stream],
+            branches: intern.branches || [stream],
+            minYear: intern.min_year || 2,
+            skills: intern.skills || [],
+            applyUrl: intern.apply_url || null,
+            isVerified: false,
+            isPaidToApply: false,
+            isActive: true,
+            createdAt: FieldValue.serverTimestamp(),
+          }, { merge: false });
+          if (isNew) {
+            newInternshipsAdded++;
+            console.log(`[MarketRefresh] + Internship: ${intern.company} — ${intern.role}`);
+          }
         } catch (e) {
           console.error(`[MarketRefresh] Internship insert failed: ${intern.company}`, e.message);
         }
@@ -108,10 +151,13 @@ async function runRefresh() {
       await new Promise(r => setTimeout(r, 3000));
     }
 
-    await query(
-      `UPDATE market_refresh_log SET status='success', completed_at=NOW(), careers_updated=$1, new_roles_added=$2, claude_tokens_used=$3 WHERE id=$4`,
-      [careersUpdated, newRolesAdded + newInternshipsAdded, tokensUsed, logId]
-    );
+    await logRef.update({
+      status: 'success',
+      completedAt: FieldValue.serverTimestamp(),
+      careersUpdated,
+      newRolesAdded: newRolesAdded + newInternshipsAdded,
+      claudeTokensUsed: tokensUsed,
+    });
 
     console.log(`[MarketRefresh] ✅ Done`);
     console.log(`  Careers updated:     ${careersUpdated}`);
@@ -123,10 +169,11 @@ async function runRefresh() {
 
   } catch (err) {
     console.error('[MarketRefresh] ❌ Failed:', err.message);
-    await query(
-      `UPDATE market_refresh_log SET status='failed', completed_at=NOW(), error_message=$1 WHERE id=$2`,
-      [err.message, logId]
-    );
+    await logRef.update({
+      status: 'failed',
+      completedAt: FieldValue.serverTimestamp(),
+      errorMessage: err.message,
+    });
     throw err;
   }
 }
@@ -138,24 +185,30 @@ async function markExpiredInternships() {
     Jul:6, Aug:7, Sep:8, Oct:9, Nov:10, Dec:11
   };
   const now = new Date();
-  const active = await query(
-    `SELECT id, deadline FROM internships WHERE is_active=true AND deadline != 'Rolling'`, []
-  );
+  const activeSnap = await db.collection('internships')
+    .where('isActive', '==', true)
+    .get();
+
+  // Batch the inactive-marking writes so many expirations commit atomically.
+  const batch = db.batch();
   let expired = 0;
-  for (const i of active.rows) {
+  for (const doc of activeSnap.docs) {
+    const i = doc.data();
+    if (!i.deadline || i.deadline === 'Rolling') continue;
     try {
-      const parts = i.deadline.replace(',','').split(' ');
+      const parts = i.deadline.replace(',', '').split(' ');
       if (parts.length < 2) continue;
-      const month = monthMap[parts[0].substring(0,3)];
+      const month = monthMap[parts[0].substring(0, 3)];
       const day = parseInt(parts[1]);
       if (month === undefined || isNaN(day)) continue;
       const deadlineDate = new Date(now.getFullYear(), month, day);
       if (deadlineDate < now) {
-        await query(`UPDATE internships SET is_active=false WHERE id=$1`, [i.id]);
+        batch.update(doc.ref, { isActive: false });
         expired++;
       }
     } catch (_) {}
   }
+  if (expired > 0) await batch.commit();
   return expired;
 }
 

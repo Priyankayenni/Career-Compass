@@ -6,7 +6,7 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 
-const { connectDB } = require('./models/db');
+const { connectDB } = require('./config/firebase');
 const authRoutes = require('./routes/auth');
 const careerRoutes = require('./routes/careers');
 const roadmapRoutes = require('./routes/roadmap');
@@ -88,7 +88,7 @@ app.use((err, req, res, next) => {
 async function start() {
   try {
     await connectDB();
-    console.log('✅ Database connected');
+    console.log('✅ Firebase connected');
 
     if (process.env.MARKET_REFRESH_ENABLED === 'true') {
       marketRefresh.startCron();

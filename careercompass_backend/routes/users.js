@@ -1,31 +1,35 @@
 // ── routes/users.js ───────────────────────────────────────────────────────────
 const router = require('express').Router();
-const { query } = require('../models/db');
+const { db } = require('../config/firebase');
 const { requireAuth } = require('../middleware/auth');
 
 // GET /api/users/internships — filtered internships for current user
 router.get('/internships', requireAuth, async (req, res, next) => {
   try {
-    const userResult = await query(
-      'SELECT education_level, branch_id, stream FROM users WHERE id = $1',
-      [req.user.id]
-    );
-    if (!userResult.rows.length) return res.status(404).json({ error: 'User not found' });
+    const userSnap = await db.collection('users').doc(req.user.id).get();
+    if (!userSnap.exists) return res.status(404).json({ error: 'User not found' });
 
-    const u = userResult.rows[0];
-    const result = await query(`
-      SELECT * FROM internships
-      WHERE is_active = true
-        AND is_verified = true
-        AND is_paid_to_apply = false
-        AND (streams = '[]'::jsonb OR streams @> $1::jsonb OR streams @> $2::jsonb)
-      ORDER BY created_at DESC
-    `, [
-      JSON.stringify([u.education_level]),
-      JSON.stringify([u.branch_id || u.stream || '']),
-    ]);
+    const u = userSnap.data();
+    const matchValues = [u.educationLevel, u.branchId || u.stream || ''].filter(Boolean);
 
-    res.json(result.rows);
+    // Firestore can't OR multiple array-contains in a single query, so we filter
+    // on the scalar flags server-side and apply the streams array-contains logic
+    // in memory afterwards.
+    const snap = await db.collection('internships')
+      .where('isActive', '==', true)
+      .where('isVerified', '==', true)
+      .where('isPaidToApply', '==', false)
+      .get();
+
+    const internships = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .filter(i => {
+        const streams = Array.isArray(i.streams) ? i.streams : [];
+        return streams.length === 0 || matchValues.some(v => streams.includes(v));
+      })
+      .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+    res.json(internships);
   } catch (err) {
     next(err);
   }
@@ -34,16 +38,17 @@ router.get('/internships', requireAuth, async (req, res, next) => {
 // GET /api/users/stats — dashboard stats for user
 router.get('/stats', requireAuth, async (req, res, next) => {
   try {
+    const uid = req.user.id;
     const [roadmaps, tests, posts] = await Promise.all([
-      query('SELECT COUNT(*) FROM roadmaps WHERE user_id = $1 AND is_active = true', [req.user.id]),
-      query('SELECT COUNT(*) FROM test_attempts WHERE user_id = $1', [req.user.id]),
-      query('SELECT COUNT(*) FROM posts WHERE user_id = $1 AND is_active = true', [req.user.id]),
+      db.collection('roadmaps').where('userId', '==', uid).where('isActive', '==', true).count().get(),
+      db.collection('users').doc(uid).collection('testAttempts').count().get(),
+      db.collection('posts').where('userId', '==', uid).where('isActive', '==', true).count().get(),
     ]);
 
     res.json({
-      roadmapsGenerated: parseInt(roadmaps.rows[0].count),
-      testsTaken: parseInt(tests.rows[0].count),
-      postsCreated: parseInt(posts.rows[0].count),
+      roadmapsGenerated: roadmaps.data().count,
+      testsTaken: tests.data().count,
+      postsCreated: posts.data().count,
     });
   } catch (err) {
     next(err);
@@ -53,11 +58,19 @@ router.get('/stats', requireAuth, async (req, res, next) => {
 // DELETE /api/users/account — soft delete
 router.delete('/account', requireAuth, async (req, res, next) => {
   try {
-    await query('UPDATE users SET is_active = false WHERE id = $1', [req.user.id]);
+    await db.collection('users').doc(req.user.id).update({ isActive: false });
     res.json({ success: true, message: 'Account deactivated' });
   } catch (err) {
     next(err);
   }
 });
+
+// Firestore Timestamp | null → epoch millis (for in-memory sorting).
+function toMillis(ts) {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  const parsed = Date.parse(ts);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
 
 module.exports = router;

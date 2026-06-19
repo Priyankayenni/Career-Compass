@@ -1,45 +1,62 @@
 // ── routes/community.js ───────────────────────────────────────────────────────
 const router = require('express').Router();
-const { query } = require('../models/db');
+const { db, FieldValue } = require('../config/firebase');
 const { requireAuth, optionalAuth } = require('../middleware/auth');
+
+const toIso = (ts) => (ts && ts.toDate ? ts.toDate().toISOString() : ts || null);
 
 // GET /api/community/posts?tag=placement&limit=20
 router.get('/posts', optionalAuth, async (req, res, next) => {
   try {
     const { tag, limit = 20, offset = 0 } = req.query;
-    let whereClause = 'p.is_active = true';
-    const params = [];
-    let i = 1;
 
-    if (tag) {
-      whereClause += ` AND p.tags @> $${i++}::jsonb`;
-      params.push(JSON.stringify([tag]));
-    }
+    let q = db.collection('posts').where('isActive', '==', true);
+    if (tag) q = q.where('tags', 'array-contains', tag);
 
-    const result = await query(`
-      SELECT p.id, p.author_name, p.author_meta, p.content,
-             p.tags, p.likes, p.is_pinned, p.created_at,
-             COALESCE(
-               json_agg(
-                 json_build_object(
-                   'id', r.id,
-                   'authorName', r.author_name,
-                   'authorRole', r.author_role,
-                   'content', r.content,
-                   'createdAt', r.created_at
-                 ) ORDER BY r.created_at
-               ) FILTER (WHERE r.id IS NOT NULL),
-               '[]'
-             ) as replies
-      FROM posts p
-      LEFT JOIN post_replies r ON r.post_id = p.id AND r.is_active = true
-      WHERE ${whereClause}
-      GROUP BY p.id
-      ORDER BY p.is_pinned DESC, p.created_at DESC
-      LIMIT $${i++} OFFSET $${i++}
-    `, [...params, parseInt(limit), parseInt(offset)]);
+    const snap = await q.get();
 
-    res.json(result.rows);
+    // Sort (pinned first, then newest) and paginate in memory — combining
+    // array-contains with multi-field ordering would require composite indexes,
+    // and the community feed is small enough for this to be cheap.
+    const sorted = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => {
+        if (!!b.isPinned !== !!a.isPinned) return (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
+        return toMillis(b.createdAt) - toMillis(a.createdAt);
+      })
+      .slice(parseInt(offset), parseInt(offset) + parseInt(limit));
+
+    const posts = await Promise.all(sorted.map(async (p) => {
+      const repliesSnap = await db.collection('posts').doc(p.id)
+        .collection('replies')
+        .where('isActive', '==', true)
+        .get();
+
+      const replies = repliesSnap.docs
+        .map(r => ({ ...r.data(), id: r.id }))
+        .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt))
+        .map(r => ({
+          id: r.id,
+          authorName: r.authorName,
+          authorRole: r.authorRole,
+          content: r.content,
+          createdAt: toIso(r.createdAt),
+        }));
+
+      return {
+        id: p.id,
+        author_name: p.authorName,
+        author_meta: p.authorMeta,
+        content: p.content,
+        tags: p.tags || [],
+        likes: p.likes || 0,
+        is_pinned: !!p.isPinned,
+        created_at: toIso(p.createdAt),
+        replies,
+      };
+    }));
+
+    res.json(posts);
   } catch (err) {
     next(err);
   }
@@ -60,24 +77,39 @@ router.post('/posts', optionalAuth, async (req, res, next) => {
     // If logged in, use real profile data
     if (req.user) {
       userId = req.user.id;
-      const userResult = await query(
-        'SELECT name, education_level, branch_id, city FROM users WHERE id = $1',
-        [req.user.id]
-      );
-      if (userResult.rows.length) {
-        const u = userResult.rows[0];
+      const userSnap = await db.collection('users').doc(req.user.id).get();
+      if (userSnap.exists) {
+        const u = userSnap.data();
         authorName = u.name;
-        authorMeta = [u.education_level, u.branch_id, u.city].filter(Boolean).join(' · ');
+        authorMeta = [u.educationLevel, u.branchId, u.city].filter(Boolean).join(' · ');
       }
     }
 
-    const result = await query(`
-      INSERT INTO posts (user_id, author_name, author_meta, content, tags)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, author_name, author_meta, content, tags, likes, created_at
-    `, [userId, authorName, authorMeta, content.trim(), JSON.stringify(tags || [])]);
+    const docRef = await db.collection('posts').add({
+      userId,
+      authorName,
+      authorMeta,
+      content: content.trim(),
+      tags: tags || [],
+      likes: 0,
+      replyCount: 0,
+      isPinned: false,
+      isActive: true,
+      createdAt: FieldValue.serverTimestamp(),
+    });
 
-    res.status(201).json({ ...result.rows[0], replies: [] });
+    const created = await docRef.get();
+    const c = created.data();
+    res.status(201).json({
+      id: docRef.id,
+      author_name: c.authorName,
+      author_meta: c.authorMeta,
+      content: c.content,
+      tags: c.tags || [],
+      likes: c.likes || 0,
+      created_at: toIso(c.createdAt),
+      replies: [],
+    });
   } catch (err) {
     next(err);
   }
@@ -91,8 +123,11 @@ router.post('/posts/:id/reply', optionalAuth, async (req, res, next) => {
       return res.status(400).json({ error: 'Reply too short' });
     }
 
-    const post = await query('SELECT id FROM posts WHERE id = $1 AND is_active = true', [req.params.id]);
-    if (!post.rows.length) return res.status(404).json({ error: 'Post not found' });
+    const postRef = db.collection('posts').doc(req.params.id);
+    const postSnap = await postRef.get();
+    if (!postSnap.exists || postSnap.data().isActive === false) {
+      return res.status(404).json({ error: 'Post not found' });
+    }
 
     let authorName = guestName || 'Anonymous';
     let authorRole = guestRole || 'Student';
@@ -100,24 +135,35 @@ router.post('/posts/:id/reply', optionalAuth, async (req, res, next) => {
 
     if (req.user) {
       userId = req.user.id;
-      const userResult = await query(
-        'SELECT name, education_level, branch_id FROM users WHERE id = $1',
-        [req.user.id]
-      );
-      if (userResult.rows.length) {
-        const u = userResult.rows[0];
+      const userSnap = await db.collection('users').doc(req.user.id).get();
+      if (userSnap.exists) {
+        const u = userSnap.data();
         authorName = u.name;
-        authorRole = [u.education_level, u.branch_id].filter(Boolean).join(' · ');
+        authorRole = [u.educationLevel, u.branchId].filter(Boolean).join(' · ');
       }
     }
 
-    const result = await query(`
-      INSERT INTO post_replies (post_id, user_id, author_name, author_role, content)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, author_name, author_role, content, created_at
-    `, [req.params.id, userId, authorName, authorRole, content.trim()]);
+    const replyRef = await postRef.collection('replies').add({
+      userId,
+      authorName,
+      authorRole,
+      content: content.trim(),
+      isActive: true,
+      createdAt: FieldValue.serverTimestamp(),
+    });
 
-    res.status(201).json(result.rows[0]);
+    // Keep the denormalized reply counter on the post in sync.
+    await postRef.update({ replyCount: FieldValue.increment(1) });
+
+    const created = await replyRef.get();
+    const r = created.data();
+    res.status(201).json({
+      id: replyRef.id,
+      author_name: r.authorName,
+      author_role: r.authorRole,
+      content: r.content,
+      created_at: toIso(r.createdAt),
+    });
   } catch (err) {
     next(err);
   }
@@ -126,11 +172,20 @@ router.post('/posts/:id/reply', optionalAuth, async (req, res, next) => {
 // POST /api/community/posts/:id/like
 router.post('/posts/:id/like', optionalAuth, async (req, res, next) => {
   try {
-    await query('UPDATE posts SET likes = likes + 1 WHERE id = $1', [req.params.id]);
+    await db.collection('posts').doc(req.params.id)
+      .update({ likes: FieldValue.increment(1) });
     res.json({ success: true });
   } catch (err) {
     next(err);
   }
 });
+
+// Firestore Timestamp | null → epoch millis (for in-memory sorting).
+function toMillis(ts) {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  const parsed = Date.parse(ts);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
 
 module.exports = router;

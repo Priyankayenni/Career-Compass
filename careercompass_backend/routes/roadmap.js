@@ -1,22 +1,52 @@
 // ── routes/roadmap.js — Dual roadmap generation via Claude API ────────────────
 const router = require('express').Router();
-const { query } = require('../models/db');
+const { db, FieldValue } = require('../config/firebase');
 const { requireAuth } = require('../middleware/auth');
 const Anthropic = require('@anthropic-ai/sdk');
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
+const toIso = (ts) => (ts && ts.toDate ? ts.toDate().toISOString() : ts || null);
+
+// Map a Firestore roadmap doc to the snake_case shape the frontend expects.
+// Career fields are denormalized onto the doc, so no per-roadmap career lookup
+// (N+1) is needed here. `detail` includes the extra career fields the single
+// roadmap view uses.
+function serializeRoadmap(id, d, detail = false) {
+  const base = {
+    id,
+    user_id: d.userId,
+    career_id: d.careerId,
+    roadmap_type: d.roadmapType,
+    phases: d.phases,
+    metadata: d.metadata,
+    is_active: d.isActive,
+    generated_by: d.generatedBy,
+    created_at: toIso(d.createdAt),
+    updated_at: toIso(d.updatedAt),
+    career_name: d.careerName,
+    career_icon: d.careerIcon,
+    entry_role: d.entryRole,
+  };
+  if (detail) {
+    base.salary_display = d.salaryDisplay;
+    base.companies_ts = d.companiesTs;
+    base.companies_top = d.companiesTop;
+    base.growth_path = d.growthPath;
+  }
+  return base;
+}
+
 // GET /api/roadmap — get user's saved roadmaps
 router.get('/', requireAuth, async (req, res, next) => {
   try {
-    const result = await query(`
-      SELECT r.*, c.name as career_name, c.icon as career_icon, c.entry_role
-      FROM roadmaps r
-      LEFT JOIN careers c ON r.career_id = c.id
-      WHERE r.user_id = $1 AND r.is_active = true
-      ORDER BY r.created_at DESC
-    `, [req.user.id]);
-    res.json(result.rows);
+    const snap = await db.collection('roadmaps')
+      .where('userId', '==', req.user.id)
+      .where('isActive', '==', true)
+      .orderBy('createdAt', 'desc')
+      .get();
+
+    res.json(snap.docs.map(doc => serializeRoadmap(doc.id, doc.data())));
   } catch (err) {
     next(err);
   }
@@ -33,18 +63,13 @@ router.post('/generate', requireAuth, async (req, res, next) => {
     }
 
     // Get career details
-    const careerResult = await query('SELECT * FROM careers WHERE id = $1', [careerId]);
-    if (!careerResult.rows.length) return res.status(404).json({ error: 'Career not found' });
-    const career = careerResult.rows[0];
+    const careerSnap = await db.collection('careers').doc(String(careerId)).get();
+    if (!careerSnap.exists) return res.status(404).json({ error: 'Career not found' });
+    const career = careerSnap.data();
 
     // Get user profile for context
-    const userResult = await query(`
-      SELECT education_level, stream, specialization, branch_id, cgpa,
-             current_projects, has_internship, skills, interests,
-             test_results, goal, priority, city
-      FROM users WHERE id = $1
-    `, [req.user.id]);
-    const user = userResult.rows[0];
+    const userSnap = await db.collection('users').doc(req.user.id).get();
+    const user = userSnap.data() || {};
 
     // Build the Claude prompt
     const systemPrompt = `You are CareerCompass, an expert career guidance AI for students in Andhra Pradesh and Telangana, India.
@@ -54,22 +79,22 @@ Return ONLY valid JSON matching the specified schema.`;
 
     const userContext = `
 Student Profile:
-- Education: ${user.education_level}
-- Branch/Stream: ${user.specialization || user.stream || user.branch_id || 'Not specified'}
+- Education: ${user.educationLevel}
+- Branch/Stream: ${user.specialization || user.stream || user.branchId || 'Not specified'}
 - CGPA: ${user.cgpa || 'Not specified'}
-- Projects built: ${user.current_projects || 0}
-- Has internship: ${user.has_internship ? 'Yes' : 'No'}
+- Projects built: ${user.currentProjects || 0}
+- Has internship: ${user.hasInternship ? 'Yes' : 'No'}
 - Skills: ${(user.skills || []).join(', ') || 'None listed'}
 - Interests: ${(user.interests || []).join(', ') || 'None listed'}
 - City: ${user.city || 'Hyderabad (assumed)'}
 - Goal: ${user.goal || 'Not specified'}
-${roadmapType === 'test_score' && user.test_results
-  ? `- Test scores: ${JSON.stringify(user.test_results)}`
+${roadmapType === 'test_score' && user.testResults
+  ? `- Test scores: ${JSON.stringify(user.testResults)}`
   : ''}
 
 Target Career: ${career.name}
-Entry Role: ${career.entry_role}
-Required Skills: ${(career.required_skills || []).join(', ')}
+Entry Role: ${career.entryRole}
+Required Skills: ${(career.requiredSkills || []).join(', ')}
 Roadmap Type: ${roadmapType === 'interest' ? 'Interest-Based (direct path to this career)' : 'Test-Score-Based (calibrated to actual skill level)'}`;
 
     const schema = `Return this exact JSON structure (no markdown, no explanation, just JSON):
@@ -128,20 +153,28 @@ Roadmap Type: ${roadmapType === 'interest' ? 'Interest-Based (direct path to thi
       const cleaned = fullResponse.replace(/```json\n?|\n?```/g, '').trim();
       const parsed = JSON.parse(cleaned);
 
-      // Save to DB
-      const saved = await query(`
-        INSERT INTO roadmaps (user_id, career_id, roadmap_type, phases, metadata, generated_by)
-        VALUES ($1, $2, $3, $4, $5, 'claude')
-        RETURNING id
-      `, [
-        req.user.id,
-        careerId,
+      // Save to Firestore — denormalize career fields to avoid later N+1 lookups.
+      const now = FieldValue.serverTimestamp();
+      const docRef = await db.collection('roadmaps').add({
+        userId: req.user.id,
+        careerId: String(careerId),
         roadmapType,
-        JSON.stringify(parsed.phases),
-        JSON.stringify({ summary: parsed.summary, timeToJob: parsed.time_to_first_job, risks: parsed.key_risks }),
-      ]);
+        phases: parsed.phases,
+        metadata: { summary: parsed.summary, timeToJob: parsed.time_to_first_job, risks: parsed.key_risks },
+        isActive: true,
+        generatedBy: 'claude',
+        careerName: career.name || null,
+        careerIcon: career.icon || null,
+        entryRole: career.entryRole || null,
+        salaryDisplay: career.salaryDisplay || null,
+        companiesTs: career.companiesTs || [],
+        companiesTop: career.companiesTop || [],
+        growthPath: career.growthPath || null,
+        createdAt: now,
+        updatedAt: now,
+      });
 
-      res.write(`data: ${JSON.stringify({ done: true, roadmapId: saved.rows[0].id, meta: { summary: parsed.summary, timeToJob: parsed.time_to_first_job } })}\n\n`);
+      res.write(`data: ${JSON.stringify({ done: true, roadmapId: docRef.id, meta: { summary: parsed.summary, timeToJob: parsed.time_to_first_job } })}\n\n`);
     } catch (parseErr) {
       res.write(`data: ${JSON.stringify({ done: true, parseError: true })}\n\n`);
     }
@@ -156,16 +189,11 @@ Roadmap Type: ${roadmapType === 'interest' ? 'Interest-Based (direct path to thi
 // GET /api/roadmap/:id — get specific saved roadmap
 router.get('/:id', requireAuth, async (req, res, next) => {
   try {
-    const result = await query(`
-      SELECT r.*, c.name as career_name, c.icon as career_icon,
-             c.entry_role, c.salary_display, c.companies_ts, c.companies_top, c.growth_path
-      FROM roadmaps r
-      LEFT JOIN careers c ON r.career_id = c.id
-      WHERE r.id = $1 AND r.user_id = $2
-    `, [req.params.id, req.user.id]);
-
-    if (!result.rows.length) return res.status(404).json({ error: 'Roadmap not found' });
-    res.json(result.rows[0]);
+    const doc = await db.collection('roadmaps').doc(req.params.id).get();
+    if (!doc.exists || doc.data().userId !== req.user.id) {
+      return res.status(404).json({ error: 'Roadmap not found' });
+    }
+    res.json(serializeRoadmap(doc.id, doc.data(), true));
   } catch (err) {
     next(err);
   }
@@ -176,18 +204,20 @@ router.patch('/:id/progress', requireAuth, async (req, res, next) => {
   try {
     const { phaseIndex, taskIndex, isComplete, notes } = req.body;
 
-    // Upsert progress record
-    await query(`
-      INSERT INTO roadmap_progress (roadmap_id, user_id, phase_index, task_index, is_complete, notes, completed_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7)
-      ON CONFLICT (roadmap_id, phase_index, task_index)
-      DO UPDATE SET is_complete = $5, notes = $6, completed_at = $7
-    `, [
-      req.params.id, req.user.id, phaseIndex,
-      taskIndex !== undefined ? taskIndex : null,
-      isComplete, notes || null,
-      isComplete ? new Date() : null,
-    ]);
+    // Deterministic progress doc ID so repeated updates upsert the same record.
+    const progressId = `${phaseIndex}_${taskIndex != null ? taskIndex : 'phase'}`;
+
+    await db.collection('roadmaps').doc(req.params.id)
+      .collection('progress').doc(progressId)
+      .set({
+        roadmapId: req.params.id,
+        userId: req.user.id,
+        phaseIndex,
+        taskIndex: taskIndex != null ? taskIndex : null,
+        isComplete: !!isComplete,
+        notes: notes || null,
+        completedAt: isComplete ? FieldValue.serverTimestamp() : null,
+      }, { merge: true });
 
     res.json({ success: true });
   } catch (err) {

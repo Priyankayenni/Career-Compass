@@ -1,6 +1,6 @@
 // ── routes/test.js ────────────────────────────────────────────────────────────
 const router = require('express').Router();
-const { query } = require('../models/db');
+const { db, FieldValue } = require('../config/firebase');
 const { requireAuth } = require('../middleware/auth');
 
 // GET /api/test/questions?educationLevel=btech_3
@@ -30,37 +30,25 @@ router.post('/submit', requireAuth, async (req, res, next) => {
 
     if (!scores) return res.status(400).json({ error: 'scores required' });
 
-    // Save test attempt
-    const attempt = await query(`
-      INSERT INTO test_attempts (user_id, education_level, questions, scores, recommended, duration_secs)
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING id, created_at
-    `, [
-      req.user.id, educationLevel,
-      JSON.stringify(questions || []),
-      JSON.stringify(scores),
-      recommended || null,
-      durationSecs || null,
-    ]);
+    const userRef = db.collection('users').doc(req.user.id);
 
-    // Update user's test results
-    const updateFields = ['test_results = $1'];
-    const updateParams = [JSON.stringify(scores)];
-    let paramIdx = 2;
+    // Save the attempt in the users/{uid}/testAttempts subcollection.
+    const attemptRef = await userRef.collection('testAttempts').add({
+      educationLevel: educationLevel || null,
+      questions: questions || [],
+      scores,
+      recommended: recommended || null,
+      durationSecs: durationSecs || null,
+      createdAt: FieldValue.serverTimestamp(),
+    });
 
-    if (recommended) {
-      updateFields.push(`recommended_stream = $${paramIdx++}`);
-      updateParams.push(recommended);
-    }
-
-    updateParams.push(req.user.id);
-    await query(
-      `UPDATE users SET ${updateFields.join(', ')} WHERE id = $${paramIdx}`,
-      updateParams
-    );
+    // Update the user's latest test results.
+    const updates = { testResults: scores, updatedAt: FieldValue.serverTimestamp() };
+    if (recommended) updates.recommendedStream = recommended;
+    await userRef.update(updates);
 
     res.json({
-      attemptId: attempt.rows[0].id,
+      attemptId: attemptRef.id,
       scores,
       recommended: recommended || null,
       message: 'Test results saved',
@@ -73,14 +61,26 @@ router.post('/submit', requireAuth, async (req, res, next) => {
 // GET /api/test/history — user's past test attempts
 router.get('/history', requireAuth, async (req, res, next) => {
   try {
-    const result = await query(`
-      SELECT id, education_level, scores, recommended, duration_secs, created_at
-      FROM test_attempts
-      WHERE user_id = $1
-      ORDER BY created_at DESC
-      LIMIT 10
-    `, [req.user.id]);
-    res.json(result.rows);
+    const snap = await db.collection('users').doc(req.user.id)
+      .collection('testAttempts')
+      .orderBy('createdAt', 'desc')
+      .limit(10)
+      .get();
+
+    // Preserve the original snake_case response shape the frontend expects.
+    const history = snap.docs.map(d => {
+      const a = d.data();
+      return {
+        id: d.id,
+        education_level: a.educationLevel,
+        scores: a.scores,
+        recommended: a.recommended,
+        duration_secs: a.durationSecs,
+        created_at: a.createdAt && a.createdAt.toDate ? a.createdAt.toDate().toISOString() : a.createdAt,
+      };
+    });
+
+    res.json(history);
   } catch (err) {
     next(err);
   }
