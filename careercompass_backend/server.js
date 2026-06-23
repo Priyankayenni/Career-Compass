@@ -1,5 +1,5 @@
 // ── CareerCompass Backend — server.js ────────────────────────────────────────
-require('dotenv').config();
+try { require('dotenv').config(); } catch (_) { /* dotenv optional in serverless */ }
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -106,4 +106,9 @@ async function start() {
   }
 }
 
-start();
+// Export app for Vercel serverless; only listen when run directly
+if (require.main === module) {
+  start();
+}
+
+module.exports = app;
