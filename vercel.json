@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "careercompass_v5.html",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "careercompass_backend/server.js",
+      "use": "@vercel/node"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/api/(.*)",
+      "dest": "careercompass_backend/server.js"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/careercompass_v5.html"
+    }
+  ]
+}
