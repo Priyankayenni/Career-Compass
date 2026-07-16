@@ -2,7 +2,7 @@
   "version": 2,
   "builds": [
     {
-      "src": "careercompass_v5.html",
+      "src": "careercompass_backend/index.html",
       "use": "@vercel/static"
     },
     {
@@ -17,7 +17,7 @@
     },
     {
       "src": "/(.*)",
-      "dest": "/careercompass_v5.html"
+      "dest": "/careercompass_backend/index.html"
     }
   ]
 }
