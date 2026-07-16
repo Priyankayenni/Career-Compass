@@ -91,22 +91,27 @@ app.use((err, req, res, next) => {
 async function start() {
   try {
     console.log('✅ Firestore ready');
-
-
-    if (process.env.MARKET_REFRESH_ENABLED === 'true') {
+  } catch (err) {
+    console.warn('⚠️ Firestore unavailable, continuing without DB for local startup:', err.message);
+  }
+  if (process.env.MARKET_REFRESH_ENABLED === 'true') {
+    try {
       marketRefresh.startCron();
       console.log('✅ Market refresh cron started');
+    } catch (err) {
+      console.warn('⚠️ Market refresh could not start:', err.message);
     }
-
-    app.listen(PORT, () => {
-      console.log(`\n🧭 CareerCompass API running on port ${PORT}`);
-      console.log(`   Environment: ${process.env.NODE_ENV}`);
-      console.log(`   Frontend:    ${process.env.FRONTEND_URL}\n`);
-    });
-  } catch (err) {
-    console.error('❌ Startup failed:', err.message);
-    process.exit(1);
   }
+
+  app.listen(PORT, () => {
+    console.log(`\n🧭 CareerCompass API running on port ${PORT}`);
+    console.log(`   Environment: ${process.env.NODE_ENV}`);
+    console.log(`   Frontend:    ${process.env.FRONTEND_URL}\n`);
+  });
 }
 
-start();
+if (require.main === module) {
+  start();
+}
+
+module.exports = app;
