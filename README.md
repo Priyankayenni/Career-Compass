@@ -6,8 +6,7 @@
 *Turning career confusion into a clear, data-backed roadmap.*
 
  
-[**🔗 Repository**](https://github.com/Priyankayenni/Career-Compass) · [**🚀 Live Demo**](#) · [**📖 Documentation**](#-quick-start) · [**🐛 Report a Bug**](https://github.com/Priyankayenni/Career-Compass/issues)
- 
+[**🔗 Repository**](https://github.com/Priyankayenni/Career-Compass) · [**🚀 Live Demo**](https://career-compass-flax.vercel.app/) · 
 </div>
 ---
  
