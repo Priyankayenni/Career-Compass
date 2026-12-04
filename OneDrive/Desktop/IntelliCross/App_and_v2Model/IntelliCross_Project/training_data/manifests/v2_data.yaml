@@ -1,0 +1,8 @@
+path: /home/user/.cache/indian_ev_v2_ds
+train: images/train
+val: images/val
+names:
+  0: ambulance
+  1: fire_truck
+  2: police
+  3: disaster_rescue

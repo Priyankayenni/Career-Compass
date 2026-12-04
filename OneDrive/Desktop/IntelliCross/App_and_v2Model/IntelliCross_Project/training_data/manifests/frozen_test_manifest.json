@@ -1,0 +1,180 @@
+{
+  "ambulance": [
+    {
+      "file": "indian-108-ambulance-force-traveller-fro-3.jpg",
+      "box": [
+        0.04374251365661621,
+        0.000698808314544814,
+        0.7139545734112079,
+        0.9370651245117188
+      ]
+    },
+    {
+      "file": "indian-ambulance-road-traffic-flashing-l-3.jpg",
+      "box": [
+        0.26576690673828124,
+        0.2926933781341349,
+        0.7189713287353515,
+        0.7579060917707753
+      ]
+    },
+    {
+      "file": "maruti-eeco-tata-winger-ambulance-india--3.jpg",
+      "box": [
+        0.25439550399780275,
+        0.30172880937097674,
+        0.7873077392578125,
+        0.8493548332528675
+      ]
+    },
+    {
+      "file": "maruti-eeco-tata-winger-ambulance-india--5.webp",
+      "box": [
+        0.08949183781941732,
+        0.04380866005307152,
+        0.9217087809244792,
+        0.9626124064127605
+      ]
+    }
+  ],
+  "fire_truck": [
+    {
+      "file": "delhi-fire-service-mumbai-fire-brigade-r-2.jpg",
+      "box": [
+        0.0328974723815918,
+        0.18894724196069757,
+        0.9132356643676758,
+        0.8908109170690379
+      ]
+    },
+    {
+      "file": "fire-truck-emergency-vehicle-on-road-2.jpg",
+      "box": [
+        0.16882229000097504,
+        0.1763427840338813,
+        0.7323242282718653,
+        0.7976437886555989
+      ]
+    },
+    {
+      "file": "indian-fire-brigade-engine-truck-water-t-4.jpg",
+      "box": [
+        0.061902332305908206,
+        0.021353533202753967,
+        0.9640938720703125,
+        0.8820059640066964
+      ]
+    },
+    {
+      "file": "indian-fire-brigade-truck-tata-ashok-ley-5.jpg",
+      "box": [
+        0.21476852416992187,
+        0.17867475122838586,
+        0.9936927032470703,
+        0.9059954023027753
+      ]
+    }
+  ],
+  "police": [
+    {
+      "file": "dial-100-112-police-patrol-van-innova-er-4.jpg",
+      "box": [
+        0.31325980292426214,
+        0.43116463555230033,
+        0.8450374461986401,
+        0.8948611789279514
+      ]
+    },
+    {
+      "file": "indian-mahindra-bolero-police-jeep-patro-1.jpg",
+      "box": [
+        0.11642522319381786,
+        0.27228699267750056,
+        0.8352777185574384,
+        0.9326220230317451
+      ]
+    },
+    {
+      "file": "indian-police-patrol-car-pcr-van-on-road-2.jpg",
+      "box": [
+        0.05999295984803452,
+        0.04287557399019282,
+        0.7873125038599308,
+        0.850294469377955
+      ]
+    },
+    {
+      "file": "telangana-up-maharashtra-police-patrol-c-4.jpg",
+      "box": [
+        0.4391545104980469,
+        0.2840167308773414,
+        0.985662333170573,
+        0.9978251924146885
+      ]
+    }
+  ],
+  "disaster_rescue": [
+    {
+      "file": "disaster-management-rescue-van-emergency-2.jpg",
+      "box": [
+        0.0018651962280273437,
+        0.11177806389041063,
+        0.8784333292643229,
+        0.796611953363186
+      ]
+    },
+    {
+      "file": "emergency-disaster-response-rescue-truck-1.jpg",
+      "box": [
+        0.16922287713913692,
+        0.14497357726727844,
+        0.6246857416062128,
+        0.626887310371197
+      ]
+    },
+    {
+      "file": "mobile-command-emergency-disaster-rescue-4.jpg",
+      "box": [
+        0.006906032562255859,
+        0.1762799620628357,
+        0.9810221989949545,
+        0.8880141973495483
+      ]
+    },
+    {
+      "file": "orange-white-disaster-rescue-truck-emerg-2.jpg",
+      "box": [
+        0.07779923048406509,
+        0.31621869405110675,
+        0.9431482857003863,
+        0.868760002983941
+      ]
+    }
+  ],
+  "negative": [
+    {
+      "file": "indian-city-road-traffic-jam-cars-buses--2.jpg"
+    },
+    {
+      "file": "indian-school-bus-yellow-auto-rickshaw-c-5.jpg"
+    },
+    {
+      "file": "normal-indian-road-traffic-cars-bus-no-e-1.jpg"
+    },
+    {
+      "file": "red-best-bus-ksrtc-tsrtc-bmtc-bus-indian-3.jpg"
+    },
+    {
+      "file": "red-tata-truck-lorry-water-tanker-indian-1.jpg"
+    },
+    {
+      "file": "white-force-traveller-tourist-van-tempo--4.jpg"
+    },
+    {
+      "file": "white-toyota-innova-car-indian-highway-r-5.jpg"
+    },
+    {
+      "file": "white-toyota-innova-mahindra-bolero-car--2.jpg"
+    }
+  ]
+}
